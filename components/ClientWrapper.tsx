@@ -1,19 +1,29 @@
-'use client';
+"use client";
 
-import { ReactNode, useState } from 'react';
-import { SessionContextProvider } from '@supabase/auth-helpers-react';
-import { createBrowserSupabaseClient } from '@supabase/auth-helpers-nextjs';
-import ClientNavbarWrapper from './ClientNavbarWrapper';
-import { Footer } from './footer';
+import { ReactNode } from "react";
+import { usePathname } from "next/navigation";
+import ClientNavbarWrapper from "./ClientNavbarWrapper";
+import { Footer } from "./footer";
+import { CartProvider } from "./CartProvider";
+import { CartDrawer } from "./CartDrawer";
+import { Toaster } from "@/components/ui/sonner";
 
 export default function ClientWrapper({ children }: { children: ReactNode }) {
-    const [supabase] = useState(() => createBrowserSupabaseClient());
+  const pathname = usePathname();
+  const isStandaloneLayout =
+    pathname.startsWith("/admin") || pathname.startsWith("/login");
 
-    return (
-        <SessionContextProvider supabaseClient={supabase}>
-            <ClientNavbarWrapper />
-            <main>{children}</main>
-            <Footer />
-        </SessionContextProvider>
-    );
+  if (isStandaloneLayout) {
+    return <main>{children}</main>;
+  }
+
+  return (
+    <CartProvider>
+      <ClientNavbarWrapper />
+      <main>{children}</main>
+      <Footer />
+      <CartDrawer />
+      <Toaster position="bottom-right" richColors theme="light" />
+    </CartProvider>
+  );
 }

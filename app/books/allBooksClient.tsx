@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   Select,
   SelectContent,
@@ -15,82 +15,114 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Star, ShoppingCart, Filter, Grid, List } from "lucide-react";
-import { supabase } from "@/lib/supabaseClient";
-import { createSupabaseBrowserClient } from '@/lib/supabaseClient';
+import { Star, Filter, Grid, List } from "lucide-react";
+import { createSupabaseBrowserClient } from "@/lib/supabaseClient";
+import { FALLBACK_BOOKS } from "@/lib/fallbackBooks";
+import { formatRupiah, slugify } from "@/lib/utils";
+import type { Book } from "@/types/book";
 
-export type Book = {
-  id: string;
-  title: string;
-  author: string;
-  price: number;
-  original_price: number;
-  rating: number;
-  reviews: number;
-  image: string;
-  category: string;
-  bestseller: boolean;
-  description: string;
-};
+export type { Book };
 
 export default function AllBooks() {
   const supabase = createSupabaseBrowserClient();
-  const [books, setBooks] = useState<Book[]>([]);
-  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
-  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
-  const [priceRange, setPriceRange] = useState<string>("");
-  const [sortBy, setSortBy] = useState<string>("popularity");
-  const [isLoading, setIsLoading] = useState(true);
-  const slugify = (str: string) =>
-    str
-      .toLowerCase()
-      .replace(/\s+/g, "-")
-      .replace(/[^a-z0-9-]/g, "");
-
   const searchParams = useSearchParams();
   const searchTerm = searchParams.get("q") || "";
+  const categoryParam = searchParams.get("category") || "";
+
+  const [books, setBooks] = useState<Book[]>([]);
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [selectedCategories, setSelectedCategories] = useState<string[]>(
+    categoryParam ? [categoryParam] : []
+  );
+  const [priceRange, setPriceRange] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<string>("popularity");
+  const [isLoading, setIsLoading] = useState(true);
+  const [isFallbackMode, setIsFallbackMode] = useState(false);
 
   useEffect(() => {
-    const fetchBooks = async () => {
-      const { data, error } = await supabase
-        .from("books")
-        .select("*")
-        .order("id", { ascending: true });
+    if (categoryParam) {
+      setSelectedCategories([categoryParam]);
+    }
+  }, [categoryParam]);
 
-      if (error) {
-        console.error("Gagal mengambil data buku:", error);
-      } else {
-        setBooks(data as Book[]);
-      }
+  useEffect(() => {
+    const applyFallback = () => {
+      setBooks(FALLBACK_BOOKS);
+      setIsFallbackMode(true);
       setIsLoading(false);
     };
 
-    fetchBooks();
-  }, []);
+    if (!supabase) {
+      applyFallback();
+      return;
+    }
 
-  // Dapatkan kategori unik dari buku
-  const uniqueCategories = Array.from(
-    new Set(books.map((book) => book.category))
+    const fetchBooks = async () => {
+      try {
+        const { data, error } = await supabase
+          .from("books")
+          .select("*")
+          .order("id", { ascending: true });
+
+        if (error) {
+          applyFallback();
+          return;
+        }
+
+        setBooks((data as Book[]) || []);
+        setIsLoading(false);
+      } catch {
+        applyFallback();
+      }
+    };
+
+    fetchBooks();
+  }, [supabase]);
+
+  const uniqueCategories = useMemo(
+    () => Array.from(new Set(books.map((book) => book.category))).filter(Boolean),
+    [books]
   );
 
-  const filteredBooks = books.filter((book) => {
-    const matchSearch = `${book.title}`
-      .toLowerCase()
-      .includes(searchTerm.toLowerCase());
+  const filteredBooks = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
 
-    const matchCategory =
-      selectedCategories.length === 0 ||
-      selectedCategories.includes(book.category);
+    return books
+      .filter((book) => {
+        const matchSearch =
+          !q ||
+          book.title.toLowerCase().includes(q) ||
+          book.author.toLowerCase().includes(q) ||
+          (book.category || "").toLowerCase().includes(q);
 
-    const matchPrice = (() => {
-      if (!priceRange) return true;
-      if (priceRange === "50+") return book.price > 50;
-      const [min, max] = priceRange.split("-").map(Number);
-      return book.price >= min && book.price <= max;
-    })();
+        const matchCategory =
+          selectedCategories.length === 0 ||
+          selectedCategories.includes(book.category);
 
-    return matchSearch && matchCategory && matchPrice;
-  });
+        const matchPrice = (() => {
+          if (!priceRange || priceRange === "all") return true;
+          if (priceRange === "200000+") return book.price > 200000;
+          const [min, max] = priceRange.split("-").map(Number);
+          return book.price >= min && book.price <= max;
+        })();
+
+        return matchSearch && matchCategory && matchPrice;
+      })
+      .sort((a, b) => {
+        switch (sortBy) {
+          case "price-low":
+            return a.price - b.price;
+          case "price-high":
+            return b.price - a.price;
+          case "rating":
+            return b.rating - a.rating;
+          case "newest":
+            return Number(b.id) - Number(a.id);
+          default:
+            return b.reviews - a.reviews;
+        }
+      });
+  }, [books, searchTerm, selectedCategories, priceRange, sortBy]);
 
   const handleCategoryChange = (category: string, checked: boolean) => {
     setSelectedCategories((prev) =>
@@ -98,8 +130,20 @@ export default function AllBooks() {
     );
   };
 
+  const resetFilters = () => {
+    setSelectedCategories([]);
+    setPriceRange("all");
+    setSortBy("popularity");
+  };
+
   return (
     <div className="min-h-screen bg-slate-50">
+      {isFallbackMode && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-sm text-amber-900">
+          Mode pratinjau lokal: menampilkan data katalog fallback karena koneksi
+          Supabase belum tersedia.
+        </div>
+      )}
       <div className="container mx-auto px-4 py-8">
         <div className="mb-8">
           <h1 className="text-3xl lg:text-4xl font-bold text-slate-900 mb-4">
@@ -124,17 +168,17 @@ export default function AllBooks() {
                     Kategori
                   </label>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
-                    {uniqueCategories.map((category, index) => (
-                      <div key={index} className="flex items-center space-x-2">
+                    {uniqueCategories.map((category) => (
+                      <div key={category} className="flex items-center space-x-2">
                         <Checkbox
-                          id={category}
+                          id={`cat-${category}`}
                           checked={selectedCategories.includes(category)}
                           onCheckedChange={(checked) =>
-                            handleCategoryChange(category, checked as boolean)
+                            handleCategoryChange(category, Boolean(checked))
                           }
                         />
                         <label
-                          htmlFor={category}
+                          htmlFor={`cat-${category}`}
                           className="text-sm text-slate-600 cursor-pointer"
                         >
                           {category}
@@ -150,16 +194,32 @@ export default function AllBooks() {
                   </label>
                   <Select value={priceRange} onValueChange={setPriceRange}>
                     <SelectTrigger>
-                      <SelectValue placeholder="Pilih rentang harga" />
+                      <SelectValue placeholder="Semua harga" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="0-15">$0 - $15</SelectItem>
-                      <SelectItem value="15-25">$15 - $25</SelectItem>
-                      <SelectItem value="25-50">$25 - $50</SelectItem>
-                      <SelectItem value="50+">$50+</SelectItem>
+                      <SelectItem value="all">Semua Harga</SelectItem>
+                      <SelectItem value="0-50000">Rp0 - Rp50.000</SelectItem>
+                      <SelectItem value="50000-100000">
+                        Rp50.000 - Rp100.000
+                      </SelectItem>
+                      <SelectItem value="100000-200000">
+                        Rp100.000 - Rp200.000
+                      </SelectItem>
+                      <SelectItem value="200000+">Di atas Rp200.000</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
+
+                {(selectedCategories.length > 0 || priceRange !== "all") && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={resetFilters}
+                    className="w-full"
+                  >
+                    Reset Filter
+                  </Button>
+                )}
               </div>
             </Card>
           </div>
@@ -169,10 +229,15 @@ export default function AllBooks() {
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
               <div className="text-slate-600">
                 Menampilkan {filteredBooks.length} dari {books.length} buku
+                {searchTerm && (
+                  <span className="ml-1 font-medium text-slate-900">
+                    untuk &ldquo;{searchTerm}&rdquo;
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-4 max-lg:justify-between max-lg:w-full">
                 <Select value={sortBy} onValueChange={setSortBy}>
-                  <SelectTrigger className="w-48">
+                  <SelectTrigger className="w-52">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -187,12 +252,13 @@ export default function AllBooks() {
                     <SelectItem value="newest">Terbaru</SelectItem>
                   </SelectContent>
                 </Select>
-                <div className="flex border rounded-lg">
+                <div className="flex border rounded-lg bg-white">
                   <Button
                     variant={viewMode === "grid" ? "default" : "ghost"}
                     size="sm"
                     onClick={() => setViewMode("grid")}
                     className="rounded-r-none"
+                    aria-label="Tampilan grid"
                   >
                     <Grid className="h-4 w-4" />
                   </Button>
@@ -201,6 +267,7 @@ export default function AllBooks() {
                     size="sm"
                     onClick={() => setViewMode("list")}
                     className="rounded-l-none"
+                    aria-label="Tampilan daftar"
                   >
                     <List className="h-4 w-4" />
                   </Button>
@@ -211,6 +278,15 @@ export default function AllBooks() {
             {/* Book Cards */}
             {isLoading ? (
               <p className="text-slate-500">Memuat buku...</p>
+            ) : filteredBooks.length === 0 ? (
+              <Card className="p-10 text-center space-y-4">
+                <p className="text-slate-700 font-medium">
+                  Tidak ada buku yang sesuai dengan filter atau pencarian Anda.
+                </p>
+                <Button variant="outline" onClick={resetFilters}>
+                  Reset Filter
+                </Button>
+              </Card>
             ) : (
               <div
                 className={
@@ -219,50 +295,55 @@ export default function AllBooks() {
                     : "space-y-4"
                 }
               >
-                {filteredBooks.map((book) => (
-                  <Link
-                    key={book.id}
-                    href={`books/detail-book/${book.id}/${slugify(book.title)}`}
-                    className="block"
-                  >
+                {filteredBooks.map((book) => {
+                  const detailHref = `/books/detail-book/${book.id}/${slugify(
+                    book.title
+                  )}`;
+                  return (
                     <Card
-                      className={`group hover:shadow-lg transition-all duration-300 overflow-hidden ${viewMode === "list" ? "flex flex-row" : ""
-                        }`}
+                      key={book.id}
+                      className={`group hover:shadow-lg transition-all duration-300 overflow-hidden ${
+                        viewMode === "list"
+                          ? "flex flex-col sm:flex-row"
+                          : "flex flex-col"
+                      }`}
                     >
-                      <div
-                        className={`relative ${viewMode === "list" ? "w-44 flex-shrink-0" : ""
-                          }`}
+                      <Link
+                        href={detailHref}
+                        className={`relative block overflow-hidden bg-slate-100 ${
+                          viewMode === "list"
+                            ? "w-full sm:w-44 aspect-[2/3] sm:aspect-auto sm:min-h-[220px] flex-shrink-0"
+                            : "aspect-[2/3] w-full"
+                        }`}
                       >
                         <Image
                           src={book.image || "/placeholder.svg"}
                           alt={book.title}
-                          width={500}
-                          height={viewMode === "list" ? 200 : 500}
-                          className={`group-hover:scale-105 transition-transform duration-300 ${viewMode === "list"
-                              ? "w-full h-full"
-                              : "w-full h-[500px]"
-                            }`}
+                          fill
+                          sizes={
+                            viewMode === "list"
+                              ? "(max-width: 640px) 100vw, 176px"
+                              : "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                          }
+                          className="object-cover group-hover:scale-105 transition-transform duration-300"
                         />
                         {book.bestseller && (
                           <Badge className="absolute top-2 left-2 bg-red-500 hover:bg-red-600">
                             Bestseller
                           </Badge>
                         )}
-                      </div>
-                      <CardContent
-                        className={`p-4 ${viewMode === "list"
-                            ? "flex-1 flex flex-col justify-between"
-                            : ""
-                          }`}
-                      >
+                      </Link>
+                      <CardContent className="p-4 flex-1 flex flex-col justify-between">
                         <div className="space-y-2">
                           <Badge variant="secondary" className="text-xs">
                             {book.category}
                           </Badge>
                           <div>
-                            <h3 className="font-semibold text-slate-900 line-clamp-2 group-hover:text-amber-600 transition-colors">
-                              {book.title}
-                            </h3>
+                            <Link href={detailHref}>
+                              <h3 className="font-semibold text-slate-900 line-clamp-2 group-hover:text-amber-600 transition-colors">
+                                {book.title}
+                              </h3>
+                            </Link>
                             <p className="text-sm text-slate-600 mt-1">
                               {book.author}
                             </p>
@@ -284,29 +365,29 @@ export default function AllBooks() {
                             </span>
                           </div>
                         </div>
-                        <div
-                          className={`flex items-center justify-between ${viewMode === "list" ? "mt-4" : "mt-3"
-                            }`}
-                        >
-                          <div className="flex items-center gap-2">
+                        <div className="flex items-center justify-between gap-2 mt-4">
+                          <div className="flex flex-col">
                             <span className="text-lg font-bold text-slate-900">
-                              Rp{book.price.toLocaleString("id-ID")}
+                              {formatRupiah(book.price)}
                             </span>
-                            <span className="text-sm text-slate-500 line-through">
-                              Rp{book.original_price.toLocaleString("id-ID")}
-                            </span>
+                            {book.original_price > book.price && (
+                              <span className="text-xs text-slate-500 line-through">
+                                {formatRupiah(book.original_price)}
+                              </span>
+                            )}
                           </div>
                           <Button
+                            asChild
                             size="sm"
-                            className="bg-amber-500 hover:bg-amber-600 text-amber-900"
+                            className="bg-amber-500 hover:bg-amber-600 text-amber-950"
                           >
-                            <ShoppingCart className="h-4 w-4 mr-1" /> Beli
+                            <Link href={detailHref}>Lihat Detail</Link>
                           </Button>
                         </div>
                       </CardContent>
                     </Card>
-                  </Link>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

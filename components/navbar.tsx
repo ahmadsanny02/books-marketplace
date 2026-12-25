@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
@@ -12,47 +12,64 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
-import {
-  BookOpen,
-  Search,
-  ShoppingCart,
-  User,
-  Menu,
-  Heart,
-  Bell,
-} from "lucide-react";
-import { createSupabaseBrowserClient } from '@/lib/supabaseClient';
-
+import { Badge } from "@/components/ui/badge";
+import { BookOpen, Search, ShoppingCart, User, Menu } from "lucide-react";
+import { createSupabaseBrowserClient } from "@/lib/supabaseClient";
+import { getFallbackCategories } from "@/lib/fallbackBooks";
+import { useCart } from "@/components/CartProvider";
 
 type NavbarProps = {
   otherMenu?: React.ReactNode;
 };
 
 export function Navbar({ otherMenu }: NavbarProps) {
+  const router = useRouter();
+  const supabase = createSupabaseBrowserClient();
+  const { totalItems, openCart, lastAddedAt } = useCart();
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [books, setBooks] = useState<Book[]>([]);
-  const supabase = createSupabaseBrowserClient();
+  const [categories, setCategories] = useState<string[]>([]);
+  const [isCartBumping, setIsCartBumping] = useState(false);
 
   useEffect(() => {
-    const fetchBooks = async () => {
-      const { data, error } = await supabase
-        .from("books")
-        .select("*")
-        .order("id", { ascending: true });
+    if (!lastAddedAt) return;
+    setIsCartBumping(true);
+    const timer = window.setTimeout(() => setIsCartBumping(false), 600);
+    return () => window.clearTimeout(timer);
+  }, [lastAddedAt]);
 
-      if (error) {
-        console.log("Gagal mengambil data buku", error);
-      } else {
-        setBooks(data as Book[]);
+  useEffect(() => {
+    if (!supabase) {
+      setCategories(getFallbackCategories());
+      return;
+    }
+
+    const fetchCategories = async () => {
+      try {
+        const { data, error } = await supabase.from("books").select("category");
+        if (error) {
+          setCategories(getFallbackCategories());
+          return;
+        }
+
+        const unique = Array.from(
+          new Set((data || []).map((item) => item.category).filter(Boolean))
+        ) as string[];
+        setCategories(unique.length > 0 ? unique : getFallbackCategories());
+      } catch {
+        setCategories(getFallbackCategories());
       }
     };
-    fetchBooks();
-  }, []);
 
-  const uniqueCategories = Array.from(
-    new Set(books.map((book) => book.category))
-  ).filter(Boolean);
+    fetchCategories();
+  }, [supabase]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = searchTerm.trim();
+    router.push(trimmed ? `/books?q=${encodeURIComponent(trimmed)}` : "/books");
+    setIsSearchOpen(false);
+  };
 
   return (
     <header className="sticky top-0 z-50 w-full border-b bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/60">
@@ -79,13 +96,19 @@ export function Navbar({ otherMenu }: NavbarProps) {
                 Kategori
               </DropdownMenuTrigger>
               <DropdownMenuContent>
-                {uniqueCategories.map((category, index) => (
-                  <DropdownMenuItem key={index}>
-                    <Link href={`/category/${encodeURIComponent(category)}`}>
-                      {category}
-                    </Link>
-                  </DropdownMenuItem>
-                ))}
+                {categories.length === 0 ? (
+                  <DropdownMenuItem disabled>Memuat kategori...</DropdownMenuItem>
+                ) : (
+                  categories.map((category) => (
+                    <DropdownMenuItem key={category} asChild>
+                      <Link
+                        href={`/books?category=${encodeURIComponent(category)}`}
+                      >
+                        {category}
+                      </Link>
+                    </DropdownMenuItem>
+                  ))
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
             <Link
@@ -100,26 +123,13 @@ export function Navbar({ otherMenu }: NavbarProps) {
             >
               Best Seller
             </Link>
-            <Link
-              href="/about"
-              className="text-slate-700 hover:text-amber-600 font-medium transition-colors"
-            >
-              Tentang
-            </Link>
           </nav>
 
           {/* Search Bar - Desktop */}
           <div className="hidden lg:flex items-center flex-1 max-w-sm mx-8">
             <div className="relative w-full">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 h-4 w-4" />
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  window.location.href = `/books?q=${encodeURIComponent(
-                    searchTerm
-                  )}`;
-                }}
-              >
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 h-4 w-4" />
+              <form onSubmit={handleSearchSubmit}>
                 <Input
                   placeholder="Cari buku, penulis, atau kategori..."
                   className="pl-10 pr-4 w-full"
@@ -131,69 +141,66 @@ export function Navbar({ otherMenu }: NavbarProps) {
           </div>
 
           {/* Right Side Actions */}
-          <div className="flex items-center space-x-4">
+          <div className="flex items-center space-x-2">
             {/* Search Button - Mobile */}
             <Button
               variant="ghost"
               size="icon"
               className="lg:hidden"
               onClick={() => setIsSearchOpen(!isSearchOpen)}
+              aria-label="Cari buku"
             >
               <Search className="h-5 w-5" />
             </Button>
 
-            {/* Wishlist */}
+            {/* Shopping Cart Button */}
             <Button
+              type="button"
               variant="ghost"
               size="icon"
-              className="hidden sm:flex relative"
+              data-cart-target="true"
+              onClick={openCart}
+              aria-label={`Buka keranjang belanja (${totalItems} item)`}
+              className={`relative ${isCartBumping ? "animate-cart-bump" : ""}`}
             >
-              <Heart className="h-5 w-5" />
-              <Badge className="absolute -top-2 -right-2 h-5 w-5 flex items-center justify-center p-0 text-xs bg-red-500">
-                3
-              </Badge>
-            </Button>
-
-            {/* Notifications */}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="hidden sm:flex relative"
-            >
-              <Bell className="h-5 w-5" />
-              <Badge className="absolute -top-2 -right-2 h-5 w-5 flex items-center justify-center p-0 text-xs bg-amber-500">
-                2
-              </Badge>
-            </Button>
-
-            {/* Shopping Cart */}
-            <Button variant="ghost" size="icon" className="relative">
+              {isCartBumping && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full border-2 border-amber-400 animate-cart-ring"
+                />
+              )}
               <ShoppingCart className="h-5 w-5" />
-              <Badge className="absolute -top-2 -right-2 h-5 w-5 flex items-center justify-center p-0 text-xs bg-amber-500">
-                5
-              </Badge>
+              {totalItems > 0 && (
+                <Badge className="absolute -top-1.5 -right-1.5 h-5 min-w-[1.25rem] flex items-center justify-center px-1 text-[11px] font-bold bg-amber-500 text-slate-950 hover:bg-amber-500">
+                  {totalItems > 99 ? "99+" : totalItems}
+                </Badge>
+              )}
             </Button>
 
             {/* User Menu */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon">
+                <Button variant="ghost" size="icon" aria-label="Menu akun">
                   <User className="h-5 w-5" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem>Profil Saya</DropdownMenuItem>
-                <DropdownMenuItem>Pesanan Saya</DropdownMenuItem>
-                <DropdownMenuItem>Wishlist</DropdownMenuItem>
-                <DropdownMenuItem>Pengaturan</DropdownMenuItem>
-                <DropdownMenuItem>{otherMenu}</DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href="/login">Panel Admin</Link>
+                </DropdownMenuItem>
+                {otherMenu && <DropdownMenuItem>{otherMenu}</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>
 
             {/* Mobile Menu */}
             <Sheet>
               <SheetTrigger asChild>
-                <Button variant="ghost" size="icon" className="lg:hidden">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="lg:hidden"
+                  aria-label="Buka menu navigasi"
+                >
                   <Menu className="h-5 w-5" />
                 </Button>
               </SheetTrigger>
@@ -202,56 +209,39 @@ export function Navbar({ otherMenu }: NavbarProps) {
                   <Link href="/" className="text-lg font-medium">
                     Beranda
                   </Link>
-                  <Link href="/all-books" className="text-lg font-medium">
+                  <Link href="/books" className="text-lg font-medium">
                     Semua Buku
                   </Link>
-                  <Link href="/books/best-seller" className="text-lg font-medium">
+                  <Link
+                    href="/books/best-seller"
+                    className="text-lg font-medium"
+                  >
                     Best Seller
                   </Link>
-                  <div className="space-y-2">
-                    <p className="text-lg font-medium">Kategori</p>
-                    <div className="pl-4 space-y-2">
-                      <Link
-                        href="/category/fiction"
-                        className="block text-slate-600"
-                      >
-                        Fiction
-                      </Link>
-                      <Link
-                        href="/category/non-fiction"
-                        className="block text-slate-600"
-                      >
-                        Non-Fiction
-                      </Link>
-                      <Link
-                        href="/category/science"
-                        className="block text-slate-600"
-                      >
-                        Science
-                      </Link>
-                      <Link
-                        href="/category/history"
-                        className="block text-slate-600"
-                      >
-                        History
-                      </Link>
+                  {categories.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-lg font-medium">Kategori</p>
+                      <div className="pl-4 space-y-2">
+                        {categories.map((category) => (
+                          <Link
+                            key={category}
+                            href={`/books?category=${encodeURIComponent(
+                              category
+                            )}`}
+                            className="block text-slate-600 hover:text-amber-600"
+                          >
+                            {category}
+                          </Link>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                  <Link href="/about" className="text-lg font-medium">
-                    Tentang
-                  </Link>
+                  )}
                   <div className="pt-4 border-t">
                     <Link
-                      href="/wishlist"
-                      className="block text-slate-600 mb-2"
+                      href="/login"
+                      className="block text-slate-600 hover:text-amber-600"
                     >
-                      Wishlist
-                    </Link>
-                    <Link href="/profile" className="block text-slate-600 mb-2">
-                      Profil Saya
-                    </Link>
-                    <Link href="/orders" className="block text-slate-600">
-                      Pesanan Saya
+                      Panel Admin
                     </Link>
                   </div>
                 </div>
@@ -263,13 +253,15 @@ export function Navbar({ otherMenu }: NavbarProps) {
         {/* Mobile Search Bar */}
         {isSearchOpen && (
           <div className="lg:hidden py-4 border-t">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400 h-4 w-4" />
+            <form onSubmit={handleSearchSubmit} className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 h-4 w-4" />
               <Input
                 placeholder="Cari buku, penulis, atau kategori..."
                 className="pl-10 pr-4 w-full"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
               />
-            </div>
+            </form>
           </div>
         )}
       </div>

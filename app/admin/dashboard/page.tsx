@@ -1,28 +1,54 @@
-'use client';
+"use client";
 
 import AdminLayout from "@/components/layouts/AdminLayout";
-import { useSupabaseClient } from "@supabase/auth-helpers-react";
+import { createSupabaseBrowserClient } from "@/lib/supabaseClient";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 export default function DashboardPage() {
-    const supabase = useSupabaseClient(); // ✅
-    const router = useRouter();
+  const supabase = createSupabaseBrowserClient();
+  const router = useRouter();
+  const [totalBooks, setTotalBooks] = useState<number | null>(null);
 
-    useEffect(() => {
-        const checkAuth = async () => {
-            const { data: { session } } = await supabase.auth.getSession();
-            if (!session) {
-                router.push("/login");
-            }
-        };
+  useEffect(() => {
+    const checkAuthAndLoad = async () => {
+      if (!supabase) {
+        router.replace("/login");
+        return;
+      }
 
-        checkAuth();
-    }, []);
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
-    return (
-        <AdminLayout>
-            <h1 className="text-2xl font-bold">Books Store</h1>
-        </AdminLayout>
-    );
+      if (!user || user.app_metadata?.role !== "admin") {
+        router.replace("/login");
+        return;
+      }
+
+      const { count } = await supabase
+        .from("books")
+        .select("*", { count: "exact", head: true });
+
+      setTotalBooks(count ?? 0);
+    };
+
+    checkAuthAndLoad();
+  }, [router, supabase]);
+
+  return (
+    <AdminLayout>
+      <div className="space-y-6">
+        <h1 className="text-2xl font-bold text-slate-900">Dashboard Admin</h1>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="rounded-lg border bg-white p-6 shadow-sm">
+            <p className="text-sm text-slate-500">Total Produk Buku</p>
+            <p className="mt-2 text-3xl font-bold text-slate-900">
+              {totalBooks === null ? "..." : totalBooks}
+            </p>
+          </div>
+        </div>
+      </div>
+    </AdminLayout>
+  );
 }
